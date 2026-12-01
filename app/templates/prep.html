@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}制样台 · 纸坊耐折复测管理{% endblock %}
+{% block content %}
+
+<section class="card">
+  <h2>按纸批发片</h2>
+  <form method="post" action="{{ url_for('create_pieces') }}" class="form-row">
+    <label>纸批编号
+      <input name="batch_no" placeholder="如 Z2026-001" required>
+    </label>
+    <label>检测台
+      <select name="bench_no" required>
+        <option value="A">检测台A</option>
+        <option value="B">检测台B</option>
+      </select>
+    </label>
+    <label>张数
+      <input name="count" type="number" min="1" max="20" value="1" required>
+    </label>
+    <button type="submit" class="btn btn-primary">发片</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>试片台账（含补片）</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>片号</th><th>类型</th><th>纸批编号</th><th>分派检测台</th>
+        <th>状态</th><th>读数（折断次数）</th><th>填报人/时间</th><th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for p in pieces %}
+      {% set req = active_req.get(p.root_id) %}
+      {% set latest = latest_req.get(p.root_id) %}
+      <tr class="row-{{ p.status }} {% if p.piece_type == 'recheck' %}row-recheck{% endif %}">
+        <td><strong>{{ p.code }}</strong></td>
+        <td>{{ '补片' if p.piece_type == 'recheck' else '原片' }}</td>
+        <td>{{ p.batch_no }}</td>
+        <td>{{ p.bench_no }}</td>
+        <td>
+          <span class="badge badge-{{ p.status }}">{{ status_labels[p.status] }}</span>
+          {% if p.piece_type == 'orig' and req and req.status == 'active' and p.id == req.orig_piece_id %}
+            <span class="tag tag-wait">待复核：原读数 {{ p.reading }} 暂存，等检测台{{ req.target_bench }}复测</span>
+          {% endif %}
+          {% if p.piece_type == 'recheck' and req and req.recheck_piece_id == p.id %}
+            <span class="tag tag-wait">复测中，交检测台{{ p.bench_no }}</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if p.reading is not none %}
+            {{ p.reading }}
+            {% if p.piece_type == 'orig' and latest and latest.status == 'superseded' %}
+              <span class="tag tag-old">原记录，仅供比对</span>
+            {% endif %}
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          {% if p.tester_name %}{{ p.tester_name }}<br><small>{{ p.tested_at }}</small>{% else %}—{% endif %}
+        </td>
+        <td>
+          {% if p.piece_type == 'orig' %}
+            {% if req and req.status == 'active' %}
+              {% if p.id == req.orig_piece_id %}
+                <form method="post" action="{{ url_for('withdraw_recheck', req_id=req.id) }}" class="inline"
+                      onsubmit="return confirm('确认撤回补片？补片号将永久作废，原读数恢复有效。');">
+                  <button type="submit" class="btn btn-warn">撤回补片</button>
+                </form>
+              {% else %}
+                <span class="muted">链上有复测中补片</span>
+              {% endif %}
+            {% elif p.status == 'tested' %}
+              <form method="post" action="{{ url_for('issue_recheck', piece_id=p.id) }}" class="inline">
+                <button type="submit" class="btn">补发新片复测</button>
+              </form>
+            {% else %}
+              <span class="muted">测出读数后方可补发</span>
+            {% endif %}
+          {% else %}
+            {% if p.status == 'void' %}<span class="tag tag-void">永久作废，迟报退回</span>
+            {% elif p.status == 'tested' %}<span class="tag tag-new">复测新读数已生效</span>
+            {% else %}<span class="muted">等待检测台{{ p.bench_no }}填报</span>{% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="8" class="muted center">还没有试片，请先在上方发片。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
+  <h2>复测请求记录</h2>
+  <table>
+    <thead>
+      <tr><th>#</th><th>原片（原读数）</th><th>补片</th><th>复测台</th><th>请求状态</th><th>补片读数</th><th>处理时间</th></tr>
+    </thead>
+    <tbody>
+    {% for r in requests_all %}
+      <tr>
+        <td>{{ r.id }}</td>
+        <td>{{ r.orig_code }}（{{ r.orig_reading }}）</td>
+        <td>{{ r.recheck_code }}</td>
+        <td>{{ r.target_bench }}</td>
+        <td><span class="badge badge-req-{{ r.status }}">{{ request_labels[r.status] }}</span></td>
+        <td>{{ r.recheck_reading if r.recheck_reading is not none else '—' }}</td>
+        <td><small>{{ r.resolved_at or '—' }}</small></td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="muted center">暂无复测请求。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

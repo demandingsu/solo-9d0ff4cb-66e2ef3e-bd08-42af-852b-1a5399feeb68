@@ -1,0 +1,21 @@
+services:
+  web:
+    build: .
+    image: zhifang-fold-app:latest
+    container_name: zhifang-fold-app
+    ports:
+      - "8000:8000"
+    volumes:
+      - zhifang_data:/data
+    environment:
+      # SQLite 数据库固定在卷内，重建容器数据不丢
+      DATABASE_PATH: /data/zhifang.db
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz').status==200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  zhifang_data:

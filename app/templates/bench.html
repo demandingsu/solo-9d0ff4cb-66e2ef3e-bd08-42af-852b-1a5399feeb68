@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}检测台{{ bench_no }} · 纸坊耐折复测管理{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>检测台{{ bench_no }} 待办与读数（仅显示分派给本台的片号）</h2>
+  <table>
+    <thead>
+      <tr><th>片号</th><th>类型</th><th>纸批编号</th><th>状态</th><th>折断次数</th><th>填报</th></tr>
+    </thead>
+    <tbody>
+    {% for p in pieces %}
+      <tr class="row-{{ p.status }} {% if p.piece_type == 'recheck' %}row-recheck{% endif %}">
+        <td><strong>{{ p.code }}</strong>
+          {% if p.piece_type == 'recheck' %}<span class="tag tag-wait">补片·换台复测</span>{% endif %}
+        </td>
+        <td>{{ '补片' if p.piece_type == 'recheck' else '原片' }}</td>
+        <td>{{ p.batch_no }}</td>
+        <td><span class="badge badge-{{ p.status }}">{{ status_labels[p.status] }}</span></td>
+        <td>
+          {% if p.reading is not none %}{{ p.reading }}
+            <br><small>{{ p.tester_name }} · {{ p.tested_at }}</small>
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          {% if p.status == 'pending' %}
+          <form method="post" action="{{ url_for('report_reading', piece_id=p.id) }}" class="form-row">
+            <input name="reading" type="number" min="0" required placeholder="折断次数" class="reading-input">
+            <button type="submit" class="btn btn-primary">填报</button>
+          </form>
+          {% else %}
+            <span class="muted">已锁定</span>
+          {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="muted center">当前没有分派给本台的试片（已作废补片不显示）。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="hint">已作废的补片号不会出现在本列表；若通过其他途径对作废片号迟报，系统同样退回。</p>
+</section>
+{% endblock %}

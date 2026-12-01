@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}错误 · 纸坊耐折复测管理{% endblock %}
+{% block content %}
+<div class="login-card">
+  <h2>出错了</h2>
+  <p>{{ message }}</p>
+  <a class="btn btn-primary" href="{{ url_for('index') }}">返回首页</a>
+</div>
+{% endblock %}
