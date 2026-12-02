@@ -10,6 +10,10 @@ services:
     environment:
       # SQLite 数据库固定在卷内，重建容器数据不丢
       DATABASE_PATH: /data/zhifang.db
+      # 调湿箱默认参数（秒）：仅在首次建库写入 chamber_settings 时生效；
+      # 之后可在制样页“调湿箱”卡片修改，配置存库、重启沿用
+      CHAMBER_CONDITION_SECONDS: "60"
+      CHAMBER_OUTSIDE_SECONDS: "300"
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz').status==200 else 1)"]

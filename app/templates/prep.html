@@ -21,6 +21,152 @@
   </form>
 </section>
 
+<section class="card chamber-card">
+  <div class="chamber-title-row">
+    <h2>调湿箱 · 已发未测原片调湿</h2>
+    <form method="post" action="{{ url_for('chamber_settings_update') }}" class="form-row chamber-settings">
+      <label>调湿时长（秒）
+        <input name="condition_seconds" type="number" min="0" max="604800" step="1"
+               value="{{ chamber_settings.condition_seconds }}" required>
+      </label>
+      <label>箱外时限（秒）
+        <input name="outside_seconds" type="number" min="0" max="604800" step="1"
+               value="{{ chamber_settings.outside_seconds }}" required>
+      </label>
+      <button type="submit" class="btn">保存参数</button>
+      <span class="hint chamber-config-hint">
+        当前规则：取出前须连续调湿 <b>{{ chamber_settings.condition_seconds|dur }}</b>；
+        达标取出后 <b>{{ chamber_settings.outside_seconds|dur }}</b> 内可填报。
+        参数与计时均存数据库，重启后沿用。自测可临时改成 3~10 秒。
+      </span>
+    </form>
+  </div>
+
+  <div class="chamber-grid">
+    <div class="chamber-pane">
+      <h3>① 勾选已发未测原片入箱（提前/超时片可在此重新入箱）</h3>
+      <form method="post" action="{{ url_for('chamber_enter') }}" id="chamber-enter-form">
+        <table class="chamber-table">
+          <thead>
+            <tr>
+              <th class="col-check"><input type="checkbox" class="js-check-all" aria-label="全选入箱"></th>
+              <th>片号</th><th>纸批</th><th>台</th><th>当前调湿状态（服务器时间）</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for p, info in chamber_board.enterable %}
+            <tr>
+              <td class="col-check"><input type="checkbox" name="piece_ids" value="{{ p.id }}"></td>
+              <td><strong>{{ p.code }}</strong></td>
+              <td>{{ p.batch_no }}</td>
+              <td>{{ p.bench_no }}</td>
+              <td>
+                <span class="chamber-badge cb-{{ info.key }}">{{ info.label }}</span>
+                <div class="chamber-detail muted">{{ info.detail }}</div>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5" class="muted center">当前没有可入箱的已发未测原片（发片后即出现在这里）。</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <div class="chamber-actions">
+          <button type="submit" class="btn btn-primary"
+                  onclick="return confirm('确认把勾选的原片放入调湿箱？入箱算一次开箱，箱内其余片将重新计时。');">
+            勾选入箱
+          </button>
+          <span class="hint">入箱是一次开箱：新入片与留在箱内的片都从本次开箱重新计时。</span>
+        </div>
+      </form>
+    </div>
+
+    <div class="chamber-pane">
+      <h3>② 箱内在调湿片（勾选后一次取出几张）</h3>
+      <form method="post" action="{{ url_for('chamber_takeout') }}" id="chamber-takeout-form">
+        <table class="chamber-table">
+          <thead>
+            <tr>
+              <th class="col-check"><input type="checkbox" class="js-check-all" aria-label="全选取片"></th>
+              <th>片号</th><th>纸批</th><th>台</th><th>连续调湿进度</th>
+            </tr>
+          </thead>
+          <tbody>
+          {% for p, info in chamber_board.in_box %}
+            <tr>
+              <td class="col-check"><input type="checkbox" name="piece_ids" value="{{ p.id }}"></td>
+              <td><strong>{{ p.code }}</strong></td>
+              <td>{{ p.batch_no }}</td>
+              <td>{{ p.bench_no }}</td>
+              <td>
+                <span class="chamber-badge cb-in">在箱调湿</span>
+                <div class="timer-line"
+                     data-timer-in
+                     data-start="{{ p.chamber_since }}"
+                     data-cond="{{ chamber_settings.condition_seconds }}">{{ info.detail }}</div>
+                <div class="progress">
+                  <div class="progress-bar" data-progress
+                       data-start="{{ p.chamber_since }}"
+                       data-cond="{{ chamber_settings.condition_seconds }}"
+                       style="width: {{ (info.progress * 100)|round(1) }}%;"></div>
+                </div>
+              </td>
+            </tr>
+          {% else %}
+            <tr><td colspan="5" class="muted center">箱内暂无片。</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <div class="chamber-actions">
+          <button type="submit" class="btn btn-warn"
+                  onclick="return confirm('确认取出勾选的片？取出按开箱前连续调湿时长判定；若其中有一张已不在箱内，整批退回。');">
+            取出勾选片
+          </button>
+          <span class="hint">够时长→取出后在箱外时限内可填报；不足→提前取出；超期→超时。后两者可重新入箱。</span>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <h3 class="chamber-log-title">开箱与逐片计时记录（入箱 / 取出均留痕）</h3>
+  <table class="chamber-log-table">
+    <thead>
+      <tr><th>#</th><th>开箱类型</th><th>时间</th><th>涉及片数</th><th>逐片改动</th></tr>
+    </thead>
+    <tbody>
+    {% for opening, events in chamber_openings %}
+      <tr>
+        <td>{{ opening.id }}</td>
+        <td>
+          {% if opening.kind == 'enter' %}
+            <span class="chamber-badge cb-in">入箱开箱</span>
+          {% else %}
+            <span class="chamber-badge cb-takeout">取出开箱</span>
+          {% endif %}
+        </td>
+        <td><small>{{ opening.occurred_text }}</small></td>
+        <td>{{ opening.piece_count }}</td>
+        <td class="event-cell">
+          {% for e in events %}
+            {% if e.action == 'enter' %}
+              <span class="ev ev-enter">入箱 {{ e.piece_code }}</span>
+            {% elif e.action == 'reset' %}
+              <span class="ev ev-reset">留箱重置 {{ e.piece_code }}</span>
+            {% else %}
+              <span class="ev {{ 'ev-ok' if e.qualified == 1 else 'ev-early' }}">
+                取出 {{ e.piece_code }} · 连续 {{ e.duration|dur }} ·
+                {{ '达标' if e.qualified == 1 else '提前' }}
+              </span>
+            {% endif %}
+          {% endfor %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted center">还没有开箱记录。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
 <section class="card">
   <h2>试片台账（含补片）</h2>
   <table>
@@ -41,6 +187,10 @@
         <td>{{ p.bench_no }}</td>
         <td>
           <span class="badge badge-{{ p.status }}">{{ status_labels[p.status] }}</span>
+          {% if p.piece_type == 'orig' and p.status == 'pending' and p.chamber_state != 'none' %}
+            {% set ci = chamber_info(p) %}
+            <span class="chamber-badge cb-{{ ci.key }}">{{ ci.label }}</span>
+          {% endif %}
           {% if p.piece_type == 'orig' and req and req.status == 'active' and p.id == req.orig_piece_id %}
             <span class="tag tag-wait">待复核：原读数 {{ p.reading }} 暂存，等检测台{{ req.target_bench }}复测</span>
           {% endif %}
@@ -114,4 +264,53 @@
     </tbody>
   </table>
 </section>
+
+<script>
+(function () {
+  // 全选/全不选（仅作用于同表单内的片号勾选框）
+  document.querySelectorAll('.js-check-all').forEach(function (box) {
+    box.addEventListener('change', function () {
+      var form = box.closest('form');
+      if (!form) return;
+      form.querySelectorAll('input[name="piece_ids"]').forEach(function (cb) {
+        cb.checked = box.checked;
+      });
+    });
+  });
+
+  function fmtDuration(sec) {
+    sec = Math.max(0, Math.floor(sec));
+    var h = Math.floor(sec / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    var s = sec % 60;
+    if (h > 0) return h + ' 小时 ' + m + ' 分 ' + s + ' 秒';
+    if (m > 0) return m + ' 分 ' + s + ' 秒';
+    return s + ' 秒';
+  }
+
+  // 箱内片秒级计时与进度条（仅页面展示；资格判定一律以服务器时间为准）
+  function tickTimers() {
+    var now = Date.now() / 1000;
+    document.querySelectorAll('[data-timer-in]').forEach(function (el) {
+      var start = parseFloat(el.dataset.start);
+      var cond = parseFloat(el.dataset.cond || '0');
+      if (!isFinite(start)) return;
+      var dur = Math.max(0, now - start);
+      var tail = cond > 0 ? ' / 需 ' + fmtDuration(cond) : '';
+      el.textContent = '本次开箱后已连续调湿 ' + fmtDuration(dur) + tail;
+    });
+    document.querySelectorAll('[data-progress]').forEach(function (bar) {
+      var start = parseFloat(bar.dataset.start);
+      var cond = parseFloat(bar.dataset.cond || '0');
+      if (!isFinite(start)) return;
+      var dur = Math.max(0, now - start);
+      var pct = cond > 0 ? Math.min(100, dur / cond * 100) : 100;
+      bar.style.width = pct.toFixed(1) + '%';
+      bar.classList.toggle('progress-done', cond > 0 && dur >= cond);
+    });
+  }
+  tickTimers();
+  setInterval(tickTimers, 1000);
+})();
+</script>
 {% endblock %}

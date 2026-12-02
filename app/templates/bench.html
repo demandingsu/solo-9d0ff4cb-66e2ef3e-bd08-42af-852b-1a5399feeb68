@@ -9,13 +9,22 @@
     </thead>
     <tbody>
     {% for p in pieces %}
+      {% set ci = chamber_info(p) if p.status == 'pending' else none %}
       <tr class="row-{{ p.status }} {% if p.piece_type == 'recheck' %}row-recheck{% endif %}">
         <td><strong>{{ p.code }}</strong>
           {% if p.piece_type == 'recheck' %}<span class="tag tag-wait">补片·换台复测</span>{% endif %}
         </td>
         <td>{{ '补片' if p.piece_type == 'recheck' else '原片' }}</td>
         <td>{{ p.batch_no }}</td>
-        <td><span class="badge badge-{{ p.status }}">{{ status_labels[p.status] }}</span></td>
+        <td>
+          <span class="badge badge-{{ p.status }}">{{ status_labels[p.status] }}</span>
+          {% if ci and ci.key != 'none' %}
+            <div class="chamber-line">
+              <span class="chamber-badge cb-{{ ci.key }}">{{ ci.label }}</span>
+              <small class="muted">{{ ci.detail }}</small>
+            </div>
+          {% endif %}
+        </td>
         <td>
           {% if p.reading is not none %}{{ p.reading }}
             <br><small>{{ p.tester_name }} · {{ p.tested_at }}</small>
@@ -23,10 +32,18 @@
         </td>
         <td>
           {% if p.status == 'pending' %}
-          <form method="post" action="{{ url_for('report_reading', piece_id=p.id) }}" class="form-row">
-            <input name="reading" type="number" min="0" required placeholder="折断次数" class="reading-input">
-            <button type="submit" class="btn btn-primary">填报</button>
-          </form>
+            {% if ci.eligible %}
+            <form method="post" action="{{ url_for('report_reading', piece_id=p.id) }}" class="form-row">
+              <input name="reading" type="number" min="0" required placeholder="折断次数" class="reading-input">
+              <button type="submit" class="btn btn-primary">填报</button>
+            </form>
+            {% else %}
+            <div class="chamber-blocked">
+              <span class="chamber-badge cb-{{ ci.key }}">填报退回·{{ ci.label }}</span>
+              <small>{{ ci.reason }}</small>
+              <div class="muted">片仍为待测，请联系制样员处理（取出达标 / 重新入箱）。</div>
+            </div>
+            {% endif %}
           {% else %}
             <span class="muted">已锁定</span>
           {% endif %}
@@ -37,6 +54,10 @@
     {% endfor %}
     </tbody>
   </table>
-  <p class="hint">已作废的补片号不会出现在本列表；若通过其他途径对作废片号迟报，系统同样退回。</p>
+  <p class="hint">
+    已作废的补片号不会出现在本列表；若通过其他途径对作废片号迟报，系统同样退回。<br>
+    调湿箱资格在提交时核对：<b>在箱中、提前取出、取出后超过箱外时限</b>的片一律退回且仍为待测；
+    从未入箱的片与箱外时限内达标的片可正常填报，各片独立计时、互不等待。
+  </p>
 </section>
 {% endblock %}

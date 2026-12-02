@@ -10,6 +10,14 @@
   3. 等待期间制样页仍显示原读数并标“待复核”，其他片照常填报；
   4. 撤回补片：原读数恢复有效，补片号永久作废，此后迟报一律退回；
   5. 补片先填报：改用新读数，原记录保留供比对，撤回请求退回（自动转为已取代）。
+
+调湿箱规则（app/chamber.py 实现）：
+  - 仅已发未测原片（orig+pending）可入箱，支持批量入箱/批量取出；
+  - 每次入箱或取出都是开箱，留箱片从本次开箱重新计时；
+  - 取出按开箱前连续调湿时长判定，达标者在可配置箱外时限内可填报，
+    提前取出/超时者检测台提交时退回且仍为待测，可重新入箱；
+  - 取片批次中任一张已不在箱内则整批回滚、各片计时照旧；
+  - 从未入箱的片照常填报；参数与计时持久化于 SQLite，重启沿用。
 """
 import functools
 import os
@@ -27,7 +35,7 @@ from flask import (
     url_for,
 )
 
-from . import db
+from . import chamber, db
 
 STATUS_LABELS = {
     "pending": "待制片",
@@ -51,6 +59,20 @@ def create_app(database=None):
     db.init_app(app)
     # 启动即幂等建表、补初始账号；容器卷内已有库时不会重复写入
     db.init_db(app)
+
+    # ---------- 调湿箱模板辅助 ----------
+    @app.template_filter("dur")
+    def _human_duration(value):
+        return chamber.human_duration(value)
+
+    @app.template_global("chamber_info")
+    def _chamber_info(piece):
+        """模板里按片取实时调湿资格（每请求只读一次参数表）。"""
+        settings = getattr(g, "_chamber_settings", None)
+        if settings is None:
+            settings = chamber.get_settings(db.get_db())
+            g._chamber_settings = settings
+        return chamber.evaluate(piece, settings, chamber.now_ts())
 
     # ---------- 鉴权 ----------
     def login_required(view):
@@ -170,6 +192,23 @@ def create_app(database=None):
              ORDER BY rq.id
             """
         ).fetchall()
+
+        # 调湿箱面板：已发未测原片的实时状态 + 最近开箱/逐片流水
+        chamber_settings = chamber.get_settings(conn)
+        chamber_now = chamber.now_ts()
+        chamber_board = chamber.board(conn, chamber_settings, chamber_now)
+        chamber_openings = []
+        for opening in conn.execute(
+            "SELECT * FROM chamber_openings ORDER BY id DESC LIMIT 20"
+        ).fetchall():
+            events = conn.execute(
+                "SELECT e.*, p.code AS piece_code FROM chamber_events e"
+                " JOIN pieces p ON p.id = e.piece_id"
+                " WHERE e.opening_id = ? ORDER BY e.id",
+                (opening["id"],),
+            ).fetchall()
+            chamber_openings.append((opening, events))
+
         return render_template(
             "prep.html",
             pieces=pieces,
@@ -179,6 +218,10 @@ def create_app(database=None):
             requests_all=requests_all,
             status_labels=STATUS_LABELS,
             request_labels=REQUEST_LABELS,
+            chamber_settings=chamber_settings,
+            chamber_now=chamber_now,
+            chamber_board=chamber_board,
+            chamber_openings=chamber_openings,
         )
 
     @app.route("/prep/pieces", methods=["POST"])
@@ -222,6 +265,133 @@ def create_app(database=None):
             except sqlite3.Error as exc:
                 conn.rollback()
                 flash(f"发片失败：{exc}", "error")
+        return redirect(url_for("prep_home"))
+
+    # ---------- 调湿箱 ----------
+    def _parse_seconds_field(field: str, minute_field: str | None = None):
+        """秒字段优先；兼容以“分钟”提交的表单（hidden 测试/外部脚本）。"""
+        raw = request.form.get(field, "").strip()
+        if raw == "" and minute_field:
+            minute_raw = request.form.get(minute_field, "").strip()
+            if minute_raw:
+                return int(round(float(minute_raw) * 60))
+        return int(raw)
+
+    @app.route("/prep/chamber/settings", methods=["POST"])
+    @role_required("prep")
+    def chamber_settings_update():
+        conn = db.get_db()
+        try:
+            condition_seconds = _parse_seconds_field(
+                "condition_seconds", "condition_minutes"
+            )
+            outside_seconds = _parse_seconds_field(
+                "outside_seconds", "outside_minutes"
+            )
+        except (TypeError, ValueError):
+            flash("调湿时长与箱外时限必须是整数秒（或分钟数）", "error")
+            return redirect(url_for("prep_home"))
+        if not (
+            0 <= condition_seconds <= chamber.MAX_SETTING_SECONDS
+            and 0 <= outside_seconds <= chamber.MAX_SETTING_SECONDS
+        ):
+            flash(
+                f"调湿时长与箱外时限须在 0~{chamber.MAX_SETTING_SECONDS} 秒"
+                f"（{chamber.human_duration(chamber.MAX_SETTING_SECONDS)}）之间",
+                "error",
+            )
+            return redirect(url_for("prep_home"))
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            chamber.upsert_settings(conn, condition_seconds, outside_seconds)
+            conn.commit()
+            flash(
+                "调湿参数已保存并对后续开箱与检测台资格核对立即生效："
+                f"调湿时长 {chamber.human_duration(condition_seconds)}，"
+                f"箱外时限 {chamber.human_duration(outside_seconds)}；"
+                "参数与各片计时均存入数据库，重启后沿用",
+                "ok",
+            )
+        except sqlite3.Error as exc:
+            conn.rollback()
+            flash(f"保存调湿参数失败：{exc}", "error")
+        return redirect(url_for("prep_home"))
+
+    @app.route("/prep/chamber/enter", methods=["POST"])
+    @role_required("prep")
+    def chamber_enter():
+        conn = db.get_db()
+        try:
+            ids = [int(v) for v in request.form.getlist("piece_ids")]
+        except (TypeError, ValueError):
+            flash("勾选的片号无效，入箱整批退回", "error")
+            return redirect(url_for("prep_home"))
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            result = chamber.enter_pieces(conn, ids, chamber.now_ts())
+            conn.commit()
+            codes = "、".join(p["code"] for p in result["entered"])
+            remain_n = len(result["remainers"])
+            msg = (
+                f"已入箱 {len(result['entered'])} 张：{codes}。"
+                "入箱算一次开箱，箱内其余片已从本次开箱重新计时"
+                + (f"（本次重置 {remain_n} 张）。" if remain_n else "。")
+            )
+            flash(msg, "ok")
+        except chamber.ChamberError as exc:
+            conn.rollback()
+            flash(str(exc), "error")
+        except sqlite3.Error as exc:
+            conn.rollback()
+            flash(f"入箱失败：{exc}", "error")
+        return redirect(url_for("prep_home"))
+
+    @app.route("/prep/chamber/takeout", methods=["POST"])
+    @role_required("prep")
+    def chamber_takeout():
+        conn = db.get_db()
+        try:
+            ids = [int(v) for v in request.form.getlist("piece_ids")]
+        except (TypeError, ValueError):
+            flash("勾选的片号无效，取片整批退回", "error")
+            return redirect(url_for("prep_home"))
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            now = chamber.now_ts()
+            settings = chamber.get_settings(conn)
+            result = chamber.take_out_pieces(conn, ids, settings, now)
+            conn.commit()
+            cond_text = chamber.human_duration(settings["condition_seconds"])
+            win_text = chamber.human_duration(settings["outside_seconds"])
+            q_codes = "、".join(p["code"] for p, _ in result["qualified"])
+            e_parts = [
+                f"{p['code']}（开箱前连续 {chamber.human_duration(dur)}）"
+                for p, dur in result["early"]
+            ]
+            parts = [f"本次取出 {len(result['taken'])} 张（一次开箱）"]
+            if result["qualified"]:
+                parts.append(
+                    f"达标 {len(result['qualified'])} 张：{q_codes}，"
+                    f"可在取出后 {win_text} 内到检测台填报"
+                )
+            if result["early"]:
+                parts.append(
+                    f"提前取出 {len(result['early'])} 张："
+                    + "、".join(e_parts)
+                    + f"，均不足调湿时长 {cond_text}，检测台将退回，可重新入箱"
+                )
+            if result["remainers"]:
+                parts.append(
+                    f"留在箱内的 {len(result['remainers'])} 张从本次开箱重新计时"
+                )
+            category = "ok" if not result["early"] else "warn"
+            flash("；".join(parts) + "。", category)
+        except chamber.ChamberError as exc:
+            conn.rollback()
+            flash(str(exc), "error")
+        except sqlite3.Error as exc:
+            conn.rollback()
+            flash(f"取片失败：{exc}", "error")
         return redirect(url_for("prep_home"))
 
     @app.route("/prep/recheck/<int:piece_id>", methods=["POST"])
@@ -394,6 +564,19 @@ def create_app(database=None):
             if piece["status"] != "pending":
                 conn.rollback()
                 flash(f"{piece['code']} 已填报过读数，不能重复填报", "error")
+                return redirect(url_for("bench_home"))
+
+            # 调湿箱资格核对：在箱 / 提前取出 / 箱外超时一律退回，片仍为待测
+            chamber_info = chamber.evaluate(
+                piece, chamber.get_settings(conn), chamber.now_ts()
+            )
+            if not chamber_info["eligible"]:
+                conn.rollback()
+                flash(
+                    f"{piece['code']} 填报退回：{chamber_info['reason']}；"
+                    "该片仍为待测（读数未记录）",
+                    "error",
+                )
                 return redirect(url_for("bench_home"))
 
             conn.execute(
